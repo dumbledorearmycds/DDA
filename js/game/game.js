@@ -63,6 +63,16 @@
         // arrays are loaded (display-layer filter — admin history stays intact).
         const dismissedReqIds = [];
         const claimedRefundReqIds = [];
+        // Resolved (non-pending) requests/entries older than this are hidden from
+        // the player's "My Requests" section automatically.
+        const MY_REQ_AUTO_HIDE_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+
+        function isMyReqStale(ts, isPending) {
+          if (isPending) return false;
+          const t = new Date(ts).getTime();
+          if (isNaN(t)) return false;
+          return Date.now() - t > MY_REQ_AUTO_HIDE_MS;
+        }
         const suggestions = []; // { id, playerName, townName, avatar, photoURL, playerId, text, votes, timestamp }
         // Ids of shop requests this session has actually seen from the server (via
         // initial load or a live snapshot). Used by saveShopRequests to tell "an
@@ -366,21 +376,52 @@
             archivedRequests.push({
               ...r,
               _archived: true,
-              _hidden: !!(r._hidden || dismissedSet.has(r.id)),
+              _hidden: !!(r._hidden || (r.playerReceived && r.status !== "pending") || dismissedSet.has(r.id)),
             });
             archivedIds.add(r.id);
             archiveModified = true;
           }
 
-          // 1b. Archive any resolved requests of mine that are marked adminCleared: true in incoming arr
-          // so they persist per-player across reloads, even before real-time listeners populate live arrays
+          // 1b. Sync or archive resolved requests of mine marked adminCleared: true in incoming arr
+          // so per-player archive stays accurate across reloads and multiple devices
           for (const r of arr) {
-            if (!r || !r.id || archivedIds.has(r.id)) continue;
-            if (r.status !== "pending" && r.adminCleared && isMyCardRequest(r)) {
+            if (!r || !r.id || !isMyCardRequest(r)) continue;
+            const existingIdx = archivedRequests.findIndex((a) => a && a.id === r.id);
+            if (existingIdx !== -1) {
+              if (r.status === "pending") {
+                archivedRequests.splice(existingIdx, 1);
+                archivedIds.delete(r.id);
+                archiveModified = true;
+              } else {
+                const existing = archivedRequests[existingIdx];
+                const nextHidden = !!(
+                  existing._hidden ||
+                  r._hidden ||
+                  (r.playerReceived && r.status !== "pending") ||
+                  dismissedSet.has(r.id)
+                );
+                if (
+                  existing.status !== r.status ||
+                  !!existing.playerReceived !== !!r.playerReceived ||
+                  !!existing._hidden !== nextHidden ||
+                  !!existing.adminCleared !== !!r.adminCleared
+                ) {
+                  archivedRequests[existingIdx] = {
+                    ...existing,
+                    ...r,
+                    _archived: true,
+                    _hidden: nextHidden,
+                  };
+                  archiveModified = true;
+                }
+              }
+              continue;
+            }
+            if (r.status !== "pending" && r.adminCleared) {
               archivedRequests.push({
                 ...r,
                 _archived: true,
-                _hidden: !!(r._hidden || dismissedSet.has(r.id)),
+                _hidden: !!(r._hidden || (r.playerReceived && r.status !== "pending") || dismissedSet.has(r.id)),
               });
               archivedIds.add(r.id);
               archiveModified = true;
@@ -459,7 +500,9 @@
             if (window._adminClearedIds && window._adminClearedIds.has(r.id)) {
               r.adminCleared = true;
             }
-            if (dismissedSet.has(r.id) && isMyCardRequest(r)) r._hidden = true;
+            if ((dismissedSet.has(r.id) || (r.playerReceived && r.status !== "pending")) && isMyCardRequest(r)) {
+              r._hidden = true;
+            }
             cardRequests.push(r);
           });
 
@@ -469,7 +512,7 @@
           // the lingering pending twin to done + adminCleared so it doesn't stay stuck as pending.
           const doneReqMap = new Map();
           cardRequests.forEach((r) => {
-            if (r.status === "done" && !r.adminCleared) {
+            if (r.status === "done" && !r.adminCleared && r.source !== "jackpot" && r.source !== "jumbled_jackpot") {
               const pKey = (r.playerId || r.playerName || "").trim().toLowerCase();
               const cKey = `${pKey}::${Number(r.setIdx)}::${Number(r.cardIdx)}`;
               const t = new Date(r.timestamp || 0).getTime();
@@ -481,7 +524,7 @@
           });
 
           cardRequests.forEach((r) => {
-            if (r.status === "pending" && !r._inFlight) {
+            if (r.status === "pending" && !r._inFlight && r.source !== "jackpot" && r.source !== "jumbled_jackpot") {
               const pKey = (r.playerId || r.playerName || "").trim().toLowerCase();
               const cKey = `${pKey}::${Number(r.setIdx)}::${Number(r.cardIdx)}`;
               const doneTwins = doneReqMap.get(cKey);
@@ -1019,7 +1062,7 @@
             if (!entry || !entry.id || !Array.isArray(entry.requiredCards) || entry.requiredCards.length === 0) return;
             if (entry.isDemo || entry.demo) return;
             if (entry.exitedEarly || entry.entryState === "entered" || entry.entryState === "playing" || entry.entryState === "exited") return;
-            if (deletedRoundIds.has(entry.id)) return;
+            if (deletedRoundIds.has(entry.id) || inferiorRoundIds.has(entry.id)) return;
             if (entry.status === "reviewed") return; // Already fulfilled and reviewed by leader!
 
             const game = isJJ ? "jj" : "jp";
@@ -1591,7 +1634,17 @@
         };
         window._setArchivedRequests = (arr) => {
           archivedRequests.length = 0;
-          if (Array.isArray(arr)) arr.forEach((r) => archivedRequests.push(r));
+          const dismissedSet = new Set(dismissedReqIds);
+          if (Array.isArray(arr)) {
+            arr.forEach((r) => {
+              if (!r) return;
+              if ((r.playerReceived && r.status !== "pending") || dismissedSet.has(r.id)) {
+                archivedRequests.push({ ...r, _hidden: true });
+              } else {
+                archivedRequests.push(r);
+              }
+            });
+          }
         };
         window._setArchivedShopRequests = (arr) => {
           archivedShopRequests.length = 0;
@@ -6398,18 +6451,55 @@
           }
         }
 
+        function _isVisibleMyCardRequest(r, ctx) {
+          if (!r || r._hidden) return false;
+          if (r.playerReceived && r.status !== "pending") return false;
+          if (ctx && ctx.dismissedSet && ctx.dismissedSet.has(r.id)) return false;
+          if (!isMyCardRequest(r)) return false;
+          if (r.source === "jackpot" || r.source === "jumbled_jackpot") {
+            const rId = r.roundId || (r.id && r.id.replace(/-c\d+$/, ""));
+            if (rId && ctx && ctx.inferiorRoundIds && ctx.inferiorRoundIds.has(rId)) return false;
+            if (typeof isWonJackpotCardRequest === "function" && !isWonJackpotCardRequest(r)) return false;
+            // JP & JJ cards must ONLY show in player's "My Requests" after the admin sends them (status === "done")
+            // for confirmation of received / not received, and hide once confirmed received.
+            return r.status === "done";
+          }
+          if (r.source === "collection" || r.source === "cds" || r.reRequested) return true;
+          return !r.free;
+        }
+
+        function getVisibleMyCardRequests() {
+          const dismissedSet = new Set(dismissedReqIds);
+          const { inferiorRoundIds } = typeof getJackpotRoundRanking === "function"
+            ? getJackpotRoundRanking()
+            : { inferiorRoundIds: new Set() };
+          const ctx = { dismissedSet, inferiorRoundIds };
+
+          const allLiveIds = new Set();
+          cardRequests.forEach((r) => {
+            if (r && r.id) allLiveIds.add(r.id);
+          });
+
+          const mine = cardRequests.filter((r) => _isVisibleMyCardRequest(r, ctx));
+          const seenIds = new Set(mine.map((r) => r.id));
+          archivedRequests.forEach((r) => {
+            if (!r || !r.id || seenIds.has(r.id) || allLiveIds.has(r.id)) return;
+            if (_isVisibleMyCardRequest(r, ctx)) {
+              seenIds.add(r.id);
+              mine.push(r);
+            }
+          });
+
+          return mine.filter((r) => !isMyReqStale(r.timestamp, r.status === "pending"));
+        }
+
         function refreshMyReqPill() {
           const pid = window._currentPlayerId || "";
-          const myReqs = cardRequests.filter(
-            (r) =>
-              isMyCardRequest(r) &&
-              (r.source === "jackpot" || r.source === "jumbled_jackpot"
-                ? (r.status === "done" && (typeof isWonJackpotCardRequest === "function" ? isWonJackpotCardRequest(r) : true))
-                : (r.source === "collection" || r.source === "cds" || r.reRequested || !r.free)),
-          );
+          const myReqs = getVisibleMyCardRequests();
           const myShop = shopRequests.filter(
             (r) =>
-              r.playerId === pid || (!pid && r.playerName === profile.name),
+              !r._hidden &&
+              ((pid && r.playerId === pid) || (!pid && r.playerName === profile.name)),
           );
           const pending =
             myReqs.filter((r) => r.status === "pending").length +
@@ -6592,8 +6682,15 @@
         function getPendingCardRequest(setIdx, cardIdx) {
           const sIdx = Number(setIdx);
           const cIdx = Number(cardIdx);
+          const dismissedSet = new Set(dismissedReqIds);
           const req = cardRequests.find(
             (r) =>
+              r &&
+              !r._hidden &&
+              !r.playerReceived &&
+              !dismissedSet.has(r.id) &&
+              r.source !== "jackpot" &&
+              r.source !== "jumbled_jackpot" &&
               Number(r.setIdx) === sIdx &&
               Number(r.cardIdx) === cIdx &&
               r.status === "pending" &&
@@ -6602,10 +6699,8 @@
           );
           if (!req) return null;
           const isCds = req.source === "cds";
-          const isJackpot = req.source === "jackpot";
-          const isJumbledJackpot = req.source === "jumbled_jackpot";
-          const isColl = !isCds && !isJackpot && !isJumbledJackpot;
-          return { request: req, isCds, isJackpot, isJumbledJackpot, isColl };
+          const isColl = !isCds;
+          return { request: req, isCds, isJackpot: false, isJumbledJackpot: false, isColl };
         }
 
         // ─── CDS (Card Distribution) FREE ALLOWANCE RULES ──────
@@ -7891,19 +7986,6 @@
         let pendingEditJpId = null;
         let editJpSelectedCards = []; // [{setIdx, cardIdx}] — used by the "Change Your Cards" overlay
 
-        // Resolved (non-pending) requests/entries older than this are hidden from
-        // the player's "My Requests" section automatically. This only affects what
-        // is rendered here — it does NOT delete the underlying shared Firestore
-        // data, so admin history/logs (and clearDoneRequests) are unaffected.
-        const MY_REQ_AUTO_HIDE_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
-
-        function isMyReqStale(ts, isPending) {
-          if (isPending) return false;
-          const t = new Date(ts).getTime();
-          if (isNaN(t)) return false;
-          return Date.now() - t > MY_REQ_AUTO_HIDE_MS;
-        }
-
         function renderMyRequests() {
           const listEl = document.getElementById("myReqList");
           if (!listEl) return;
@@ -7917,29 +7999,7 @@
             typeof profile === "object" && profile && profile.name
               ? String(profile.name).trim()
               : "";
-          const { inferiorRoundIds } = typeof getJackpotRoundRanking === "function" ? getJackpotRoundRanking() : { inferiorRoundIds: new Set() };
-          // Filter to this player's card requests (including CDS requests)
-          const collFilter = (r) => {
-            if (r._hidden || !isMyCardRequest(r)) return false;
-            if (r.source === "jackpot" || r.source === "jumbled_jackpot") {
-              const rId = r.roundId || (r.id && r.id.replace(/-c\d+$/, ""));
-              if (rId && inferiorRoundIds.has(rId)) return false;
-              if (typeof isWonJackpotCardRequest === "function" && !isWonJackpotCardRequest(r)) return false;
-              // User requirement: JP & JJ cards must ONLY show in player's "My Requests" after the admin sends them (status === "done")
-              // for confirmation of received / not received. Never while still pending!
-              return r.status === "done";
-            }
-            if (r.source === "collection" || r.source === "cds" || r.reRequested) return true;
-            return !r.free;
-          };
-          let mine = cardRequests.filter(collFilter);
-          // Merge in archived card requests (admin cleared) that aren't already
-          // present in the live array
-          const liveCardIds = new Set(mine.map((r) => r.id));
-          const archivedCards = archivedRequests.filter(
-            (r) => collFilter(r) && !liveCardIds.has(r.id),
-          );
-          mine = mine.concat(archivedCards);
+          let mine = getVisibleMyCardRequests();
           // JP/JJ event summaries are not shown while pending
           let mineJp = [];
           // Filter to this player's Shop purchases
@@ -8647,59 +8707,93 @@
           refreshCdsReqPill();
         }
 
+        function _finalizeRequestsAsReceived(matchedReqs) {
+          if (!Array.isArray(matchedReqs) || matchedReqs.length === 0) return;
+          const now = new Date().toISOString();
+          const clearedIds = [];
+          const knownIds = window._cardReqKnownIds;
+          const syncTargets = [];
+
+          matchedReqs.forEach((r) => {
+            if (!r || !r.id) return;
+            const isPrunedArchive = Boolean(
+              r._archived &&
+              window._cardRequestsLoaded &&
+              knownIds &&
+              !knownIds.has(r.id),
+            );
+            r.status = "done";
+            r.playerReceived = true;
+            r.playerConfirmedAt = now;
+            r.updatedAt = now;
+            r._hidden = true;
+            r.coinsSpent = 0;
+            clearedIds.push(r.id);
+
+            const crIdx = cardRequests.findIndex((c) => c && c.id === r.id);
+            if (crIdx !== -1) {
+              cardRequests.splice(crIdx, 1);
+            }
+
+            const aReq = archivedRequests.find((a) => a && a.id === r.id);
+            if (!aReq) {
+              archivedRequests.push({
+                ...r,
+                status: "done",
+                _hidden: true,
+                _archived: true,
+                playerReceived: true,
+                playerConfirmedAt: now,
+                updatedAt: now,
+                coinsSpent: 0,
+              });
+            } else {
+              aReq.status = "done";
+              aReq._hidden = true;
+              aReq.playerReceived = true;
+              aReq.playerConfirmedAt = now;
+              aReq.updatedAt = now;
+              aReq.coinsSpent = 0;
+            }
+
+            if (!isPrunedArchive) {
+              syncTargets.push(r);
+            }
+          });
+
+          if (typeof window._dismissReqIds === "function") {
+            window._dismissReqIds(clearedIds);
+          }
+          if (typeof saveProgress === "function") {
+            saveProgress(true);
+          }
+
+          if (syncTargets.length > 0) {
+            if (typeof window.confirmSharedCardRequestsReceived === "function") {
+              window.confirmSharedCardRequestsReceived(syncTargets, now);
+            } else if (typeof window.updateSharedCardRequest === "function") {
+              syncTargets.forEach((r) => {
+                window.updateSharedCardRequest(r.id, {
+                  status: "done",
+                  playerReceived: true,
+                  playerConfirmedAt: now,
+                  updatedAt: now,
+                  coinsSpent: 0,
+                });
+              });
+            } else if (typeof window.saveSharedRequests === "function") {
+              window.saveSharedRequests();
+            }
+          }
+        }
+
         async function confirmCardReceived(reqId) {
           const req =
             cardRequests.find((r) => r && r.id === reqId) ||
             archivedRequests.find((r) => r && r.id === reqId);
           if (!req) return;
 
-          const now = new Date().toISOString();
-          req.status = "done";
-          req.playerReceived = true;
-          req.playerConfirmedAt = now;
-          req._hidden = true;
-          req.coinsSpent = 0;
-
-          const crIdx = cardRequests.findIndex((c) => c && c.id === req.id);
-          if (crIdx !== -1) {
-            cardRequests.splice(crIdx, 1);
-          }
-
-          if (!archivedRequests.some((a) => a && a.id === req.id)) {
-            archivedRequests.push({
-              ...req,
-              status: "done",
-              _hidden: true,
-              _archived: true,
-              playerReceived: true,
-              playerConfirmedAt: now,
-              coinsSpent: 0,
-            });
-          } else {
-            const aReq = archivedRequests.find((a) => a && a.id === req.id);
-            if (aReq) {
-              aReq.status = "done";
-              aReq._hidden = true;
-              aReq.playerReceived = true;
-              aReq.playerConfirmedAt = now;
-              aReq.coinsSpent = 0;
-            }
-          }
-
-          if (typeof window._dismissReqIds === "function") window._dismissReqIds([req.id]);
-          saveProgress();
-
-          if (typeof window.updateSharedCardRequest === "function") {
-            window.updateSharedCardRequest(req.id, {
-              status: "done",
-              playerReceived: true,
-              playerConfirmedAt: now,
-              updatedAt: now,
-              coinsSpent: 0,
-            });
-          } else if (typeof window.saveSharedRequests === "function") {
-            window.saveSharedRequests();
-          }
+          _finalizeRequestsAsReceived([req]);
 
           showToast("✅ Card confirmed as received in Township!");
           if (typeof SFX !== "undefined" && SFX && SFX.coin) SFX.coin();
@@ -8758,7 +8852,7 @@
             cardRequests.unshift(req);
           }
 
-          saveProgress();
+          saveProgress(true);
 
           const updateData = {
             status: "pending",
@@ -8799,35 +8893,13 @@
         window.confirmCardNotReceived = confirmCardNotReceived;
 
         async function confirmAllCardsReceived(scope) {
-          const pid = window._currentPlayerId || "";
-          const name =
-            typeof profile !== "undefined" && profile && profile.name
-              ? String(profile.name).trim()
-              : "";
-          const isMatch = (r) => {
-            if (!r || r._hidden || r.status !== "done") return false;
-            const matchesPlayer =
-              (pid && r.playerId === pid) || (!pid && r.playerName === name);
-            if (!matchesPlayer) return false;
-            return scope === "cds"
-              ? r.source === "cds" || (!!r.free && r.source !== "collection")
-              : (r.source === "collection" || r.source === "cds" || (r.source !== "jackpot" && r.source !== "jumbled_jackpot"));
-          };
-
-          const matchedReqs = [];
-          const clearedIds = [];
-
-          cardRequests.forEach((r) => {
-            if (isMatch(r)) {
-              matchedReqs.push(r);
-              clearedIds.push(r.id);
+          const visibleMine = getVisibleMyCardRequests();
+          const matchedReqs = visibleMine.filter((r) => {
+            if (!r || r.status !== "done") return false;
+            if (scope === "cds") {
+              return r.source === "cds" || (!!r.free && r.source !== "collection");
             }
-          });
-          archivedRequests.forEach((r) => {
-            if (isMatch(r) && !clearedIds.includes(r.id)) {
-              matchedReqs.push(r);
-              clearedIds.push(r.id);
-            }
+            return true;
           });
 
           if (!matchedReqs.length) {
@@ -8844,35 +8916,7 @@
             return;
           }
 
-          const now = new Date().toISOString();
-          matchedReqs.forEach((r) => {
-            r.playerReceived = true;
-            r.playerConfirmedAt = now;
-            r._hidden = true;
-            if (!archivedRequests.some((a) => a && a.id === r.id)) {
-              archivedRequests.push({
-                ...r,
-                _hidden: true,
-                _archived: true,
-                playerReceived: true,
-                playerConfirmedAt: now,
-              });
-            } else {
-              const aReq = archivedRequests.find((a) => a && a.id === r.id);
-              if (aReq) {
-                aReq._hidden = true;
-                aReq.playerReceived = true;
-                aReq.playerConfirmedAt = now;
-              }
-            }
-          });
-
-          if (typeof window._dismissReqIds === "function") window._dismissReqIds(clearedIds);
-          saveProgress();
-
-          if (typeof window.saveSharedRequests === "function") {
-            window.saveSharedRequests();
-          }
+          _finalizeRequestsAsReceived(matchedReqs);
 
           if (scope === "cds") {
             renderMyCdsRequests();

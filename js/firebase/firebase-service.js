@@ -5979,6 +5979,60 @@
         }
       };
 
+      // Batch confirmation helper when a player confirms Received (single or Received All).
+      // Updates RTDB in one atomic multi-path write and batches Firestore updates, ignoring already-pruned docs.
+      window.confirmSharedCardRequestsReceived = async function (reqs, nowIso) {
+        if (!Array.isArray(reqs) || reqs.length === 0) return true;
+        const ts = nowIso || new Date().toISOString();
+        const ids = Array.from(new Set(reqs.map((r) => r && r.id).filter(Boolean)));
+        if (ids.length === 0) return true;
+
+        if (_presenceRdb && typeof rtdbUpdate === "function") {
+          try {
+            const rtdbUpdates = {};
+            ids.forEach((id) => {
+              rtdbUpdates[`${id}/status`] = "done";
+              rtdbUpdates[`${id}/playerReceived`] = true;
+              rtdbUpdates[`${id}/playerConfirmedAt`] = ts;
+              rtdbUpdates[`${id}/updatedAt`] = ts;
+              rtdbUpdates[`${id}/coinsSpent`] = 0;
+            });
+            await rtdbUpdate(rtdbRef(_presenceRdb, "cardRequests"), rtdbUpdates);
+          } catch (rtdbErr) {
+            console.warn("RTDB confirmSharedCardRequestsReceived failed:", rtdbErr);
+          }
+        }
+
+        const patch = {
+          status: "done",
+          playerReceived: true,
+          playerConfirmedAt: ts,
+          updatedAt: ts,
+          coinsSpent: 0,
+        };
+        for (let i = 0; i < ids.length; i += 400) {
+          const chunk = ids.slice(i, i + 400);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((id) => {
+              batch.update(doc(db, "da_card_requests", id), { id, ...patch });
+            });
+            await batch.commit();
+          } catch (batchErr) {
+            for (const id of chunk) {
+              try {
+                await updateDoc(doc(db, "da_card_requests", id), { id, ...patch });
+              } catch (indErr) {
+                if (indErr && indErr.code !== "not-found") {
+                  console.warn("Firestore confirmSharedCardRequestsReceived update warning:", id, indErr);
+                }
+              }
+            }
+          }
+        }
+        return true;
+      };
+
       // Fast-path for deleting a card request from RTDB and Firestore.
       window.deleteSharedCardRequest = async function (reqId) {
         if (!reqId) return false;
