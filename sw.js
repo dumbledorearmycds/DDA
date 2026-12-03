@@ -1,4 +1,4 @@
-const CACHE_NAME = 'dda-hub-v384';
+const CACHE_NAME = 'dda-hub-v386';
 
 // Essential static assets to pre-cache on install
 const ASSETS_TO_CACHE = [
@@ -115,16 +115,14 @@ self.addEventListener('activate', (event) => {
           })
       );
     }).then(() => self.clients.claim()).then(async () => {
-      // Force all open window clients to automatically navigate to the updated version
+      // Notify open clients silently so sw-register.js can apply the update safely in the background
       try {
         const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
         for (const client of clientList) {
-          if (typeof client.navigate === 'function') {
-            client.navigate(client.url);
-          }
+          client.postMessage({ type: 'SW_SILENT_UPDATE_READY' });
         }
       } catch (err) {
-        console.warn('[PWA SW] Client auto-navigate error on activate:', err);
+        console.warn('[PWA SW] Client silent update notify error on activate:', err);
       }
     })
   );

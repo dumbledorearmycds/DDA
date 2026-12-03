@@ -1814,7 +1814,7 @@
 
     <!-- ══ 100% ONLINE NETWORK WATCHDOG ══ -->
     <script src="js/core/network-watchdog.js?v=4"></script>
-    <script type="module" src="js/firebase/firebase-service.js?v=189"></script>
+    <script type="module" src="js/firebase/firebase-service.js?v=190"></script>
   </head>
 
   <body style="background-color: #160f2e; background: #090614;">
@@ -9197,7 +9197,7 @@
 
       <script defer src="js/data/cards-data.js?v=62"></script>
       <script defer src="js/game/spin-wheel.bundle.js?v=107"></script>
-      <script defer src="js/game/game.js?v=361"></script>
+      <script defer src="js/game/game.js?v=363"></script>
 
       <!-- ══════════════════════════════════════════════════════════
      ⚔️ CARDS BATTLE — live multiplayer over Firestore
@@ -9885,48 +9885,7 @@
       </div>
     </div>
 
-    <!-- ══ APP UPDATE NOTIFICATION POPUP (CENTER MODAL) ══ -->
-    <div id="appUpdateModal" class="app-update-modal-backdrop" style="display: none;">
-      <div class="app-update-dialog" role="dialog" aria-modal="true" aria-labelledby="appUpdateTitle">
-        <!-- Close / Later Icon Button -->
-        <button type="button" class="aum-close-btn" onclick="dismissAppUpdateToBanner(event)" aria-label="Later" title="Later">✕</button>
-        
-        <!-- Glowing App Icon -->
-        <div class="aum-icon-wrapper">
-          <div class="aum-icon-glow"></div>
-          <div class="aum-icon-circle">
-            <span class="aum-icon">✨</span>
-          </div>
-        </div>
-        
-        <!-- Title & Content -->
-        <h3 class="aum-title" id="appUpdateTitle">App Update Ready</h3>
-        <p class="aum-desc">App is updated. Reload to open the updated app.</p>
-        
-        <!-- Action Buttons: Later & Reload -->
-        <div class="aum-actions">
-          <button type="button" class="aum-btn aum-btn-later" onclick="dismissAppUpdateToBanner(event)">
-            Later
-          </button>
-          <button type="button" class="aum-btn aum-btn-reload" onclick="executeAppUpdateReload(event)">
-            <span>🔄</span> <span>Reload</span>
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ══ APP UPDATE PERSISTENT TOP NOTIFICATION BANNER ══ -->
-    <div id="appUpdateTopBanner" class="app-update-top-banner" style="display: none;" onclick="handleAppUpdateTopBannerClick(event)">
-      <div class="autb-content">
-        <span class="autb-icon">✨</span>
-        <span class="autb-text">App updated! Reload to open updated app</span>
-      </div>
-      <button type="button" class="autb-reload-btn" onclick="executeAppUpdateReload(event)">
-        <span>🔄</span> <span>Reload</span>
-      </button>
-    </div>
-
-    <script src="js/core/sw-register.js?v=176"></script>
-    <!-- DDA Hub PWA v369 - Synchronized Web & App -->
+    <script src="js/core/sw-register.js?v=177"></script>
+    <!-- DDA Hub PWA v386 - Synchronized Web & App -->
   </body>
 </html>

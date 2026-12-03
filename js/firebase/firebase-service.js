@@ -238,6 +238,45 @@
       }
       window._getAdminAttribution = _getAdminAttribution;
 
+      // Stealth presence guard: keep Naveen's online/last-seen status hidden
+      const _PRESENCE_STEALTH_PIDS = new Set(["DA-EG28T"]);
+      const _PRESENCE_STEALTH_USERNAMES = new Set(["naveen"]);
+      function _isPresenceStealthPlayer(target) {
+        try {
+          if (target !== undefined && target !== null) {
+            if (typeof target === "string") {
+              const s = target.trim();
+              return _PRESENCE_STEALTH_PIDS.has(s) || _PRESENCE_STEALTH_USERNAMES.has(s.toLowerCase());
+            }
+            if (typeof target === "object") {
+              const tPid = String(target.playerId || target.id || target.pid || "").trim();
+              if (tPid && _PRESENCE_STEALTH_PIDS.has(tPid)) return true;
+              const tUname = String(target.username_lower || target.username || "").trim().toLowerCase();
+              if (tUname && _PRESENCE_STEALTH_USERNAMES.has(tUname)) return true;
+              const tName = String(target.name || (target.profile && target.profile.name) || "").trim().toLowerCase();
+              if (!tUname && tName && _PRESENCE_STEALTH_USERNAMES.has(tName)) return true;
+              return false;
+            }
+            return false;
+          }
+          const curPid = String(_currentPlayerId || window._currentPlayerId || "").trim();
+          const curUname = String(window._currentUsername || "").trim().toLowerCase();
+          if (curPid) {
+            return _PRESENCE_STEALTH_PIDS.has(curPid) || (!!curUname && _PRESENCE_STEALTH_USERNAMES.has(curUname));
+          }
+          if (curUname && _PRESENCE_STEALTH_USERNAMES.has(curUname)) return true;
+          const curProf = (typeof window._getProfile === "function" ? window._getProfile() : null) || window.profile || (typeof profile === "object" ? profile : null);
+          if (curProf && typeof curProf === "object") {
+            const pPid = String(curProf.playerId || "").trim();
+            if (pPid && _PRESENCE_STEALTH_PIDS.has(pPid)) return true;
+            const pUname = String(curProf.username || curProf.name || "").trim().toLowerCase();
+            if (pUname && _PRESENCE_STEALTH_USERNAMES.has(pUname)) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      window._isPresenceStealthPlayer = _isPresenceStealthPlayer;
+
       function _lookupPlayerName(playerId) {
         if (!playerId) return "";
         try {
@@ -1385,6 +1424,8 @@
             );
             const hasProtectedChange = (_lastCommittedProtectedHash === null || curProtectedHash !== _lastCommittedProtectedHash);
 
+            const isStealthUser = _isPresenceStealthPlayer(targetPlayer);
+            const nowIso = new Date().toISOString();
             let payload;
             if (hasProtectedChange) {
               payload = {
@@ -1399,7 +1440,7 @@
                 dismissedReqIds: curDismissed,
                 claimedRefundReqIds: curRefunds,
                 profile: curProfile,
-                updatedAt: new Date().toISOString(),
+                ...(isStealthUser ? { _walUpdatedAt: nowIso } : { updatedAt: nowIso }),
                 txSeq: increment(1),
               };
             } else {
@@ -1408,7 +1449,7 @@
                 archivedShopRequests: _sanitizeArchivedRequests(rawArchivedShop),
                 dismissedReqIds: curDismissed,
                 profile: curProfile,
-                updatedAt: new Date().toISOString(),
+                ...(isStealthUser ? { _walUpdatedAt: nowIso } : { updatedAt: nowIso }),
               };
             }
 
@@ -1650,7 +1691,8 @@
                   const uncommitted = JSON.parse(rawQueue);
                   if (Array.isArray(uncommitted) && uncommitted.length > 0) {
                     let reconciledDelta = 0;
-                    const docUpdatedMs = d.updatedAt ? new Date(d.updatedAt).getTime() : 0;
+                    const walTs = d._walUpdatedAt || d.updatedAt;
+                    const docUpdatedMs = walTs ? new Date(walTs).getTime() : 0;
 
                     uncommitted.forEach((tx) => {
                       if (!tx || typeof tx.delta !== "number") return;
@@ -2082,9 +2124,21 @@
       let _presenceTimer = null;
       window.__mod_startPresenceHeartbeat = true;
       window.startPresenceHeartbeat = function () {
-        if (_presenceTimer) clearInterval(_presenceTimer);
+        if (_presenceTimer) {
+          clearInterval(_presenceTimer);
+          _presenceTimer = null;
+        }
         const pid = _currentPlayerId;
         if (!pid) return;
+        if (_isPresenceStealthPlayer(pid)) {
+          if (_presenceRdb) {
+            try {
+              rtdbSet(rtdbRef(_presenceRdb, "presence/" + pid + "/online"), false).catch(() => {});
+              rtdbSet(rtdbRef(_presenceRdb, "socialSummary/" + pid + "/online"), false).catch(() => {});
+            } catch (e) {}
+          }
+          return;
+        }
         const presRef = rtdbRef(_presenceRdb, "presence/" + pid);
         const bump = async () => {
           if (!_currentPlayerId || document.hidden) return;
@@ -2108,6 +2162,13 @@
           _presenceTimer = null;
         }
         if (_currentPlayerId && _presenceRdb) {
+          if (_isPresenceStealthPlayer(_currentPlayerId)) {
+            try {
+              rtdbSet(rtdbRef(_presenceRdb, "presence/" + _currentPlayerId + "/online"), false).catch(() => {});
+              rtdbSet(rtdbRef(_presenceRdb, "socialSummary/" + _currentPlayerId + "/online"), false).catch(() => {});
+            } catch (e) {}
+            return;
+          }
           try {
             const presRef = rtdbRef(_presenceRdb, "presence/" + _currentPlayerId);
             rtdbSet(presRef, { lastActive: Date.now(), online: false });
@@ -2139,6 +2200,7 @@
           const curCardsSent = typeof window.cardsSent === "number" ? window.cardsSent : 0;
           const isAdm = typeof _isAdminAuthorized === "function" ? _isAdminAuthorized() : false;
           const pDesig = (typeof profile === "object" && profile && (profile.designation || profile.desig)) || null;
+          const isStealth = _isPresenceStealthPlayer({ playerId: pid, username: window._currentUsername, name: pName });
 
           const data = {
             id: pid,
@@ -2151,11 +2213,14 @@
             aura: curAura,
             cardsSent: curCardsSent,
             isAdmin: isAdm,
-            lastActive: Date.now(),
-            online: !document.hidden,
+            ...(isStealth ? { online: false } : { lastActive: Date.now(), online: !document.hidden }),
             ...(pDesig ? { designation: pDesig } : {}),
             ...(override || {})
           };
+          if (isStealth) {
+            data.online = false;
+            delete data.lastActive;
+          }
           rtdbUpdate(rtdbRef(_presenceRdb, "socialSummary/" + pid), data).catch(() => {});
         } catch (e) {}
       };
@@ -2189,6 +2254,10 @@
         const pid = _currentPlayerId || window._currentPlayerId || (typeof profile === "object" && profile && profile.playerId) || "";
         if (!pid || !_presenceRdb) return;
         if (typeof _isAdminAuthorized === "function" && !_isAdminAuthorized()) return;
+        if (_isPresenceStealthPlayer(pid)) {
+          if (typeof window.removeAdminPresence === "function") window.removeAdminPresence();
+          return;
+        }
 
         const adminName = (typeof profile === "object" && profile && profile.name) || (typeof username === "string" && username) || "Admin";
         const adminAvatar = (typeof profile === "object" && profile && profile.avatar) || "🧙";
@@ -2252,6 +2321,7 @@
               const val = snap.val() || {};
               const now = Date.now();
               const admins = Object.values(val).filter((a) => {
+                if (_isPresenceStealthPlayer(a)) return false;
                 return a && a.pid && a.online !== false && a.lastActive && (now - a.lastActive < 4 * 60 * 1000);
               });
               if (typeof onUpdate === "function") {
@@ -4288,10 +4358,14 @@
           return false;
         }
         try {
-          await updateDoc(doc(db, "da_users", pid), {
-            isAdmin: true,
-            lastAdminUnlockedAt: new Date().toISOString(),
-          });
+          const isStealth = _isPresenceStealthPlayer(pid);
+          if (isStealth && typeof profile === "object" && profile && profile.isAdmin === true) {
+            return true;
+          }
+          const adminPatch = isStealth
+            ? { isAdmin: true }
+            : { isAdmin: true, lastAdminUnlockedAt: new Date().toISOString() };
+          await updateDoc(doc(db, "da_users", pid), adminPatch);
           if (typeof profile === "object" && profile) profile.isAdmin = true;
           return true;
         } catch (err) {
@@ -4309,11 +4383,14 @@
         if (!adminPid || !count || count === 0) return false;
         try {
           const userRef = doc(db, "da_users", adminPid);
-          await updateDoc(userRef, {
+          const statsPatch = {
             cardsSent: increment(count),
             aura: increment(count),
-            updatedAt: new Date().toISOString(),
-          });
+          };
+          if (!_isPresenceStealthPlayer(adminPid)) {
+            statsPatch.updatedAt = new Date().toISOString();
+          }
+          await updateDoc(userRef, statsPatch);
           const isCurrent = _currentPlayerId === adminPid || window._currentPlayerId === adminPid;
           if (isCurrent) {
             window.aura = Math.max(0, (typeof window.aura === "number" ? window.aura : 0) + count);
@@ -5505,10 +5582,13 @@
         }
 
         try {
-          await updateDoc(doc(db, "da_users", pid), {
+          const photoPatch = {
             "profile.photoURL": finalUrl,
-            updatedAt: new Date().toISOString(),
-          });
+          };
+          if (!_isPresenceStealthPlayer(pid)) {
+            photoPatch.updatedAt = new Date().toISOString();
+          }
+          await updateDoc(doc(db, "da_users", pid), photoPatch);
           if (window._getProfile) {
             const p = window._getProfile();
             p.photoURL = finalUrl;
@@ -5530,10 +5610,13 @@
           try {
             await deleteObject(storageRef(storage, `playerPhotos/${pid}.jpg`));
           } catch (e) {}
-          await updateDoc(doc(db, "da_users", pid), {
+          const photoPatch = {
             "profile.photoURL": "",
-            updatedAt: new Date().toISOString(),
-          });
+          };
+          if (!_isPresenceStealthPlayer(pid)) {
+            photoPatch.updatedAt = new Date().toISOString();
+          }
+          await updateDoc(doc(db, "da_users", pid), photoPatch);
           if (window._getProfile) {
             const p = window._getProfile();
             p.photoURL = "";

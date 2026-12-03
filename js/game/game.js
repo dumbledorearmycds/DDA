@@ -21,6 +21,38 @@
         // ─── PROFILE & REQUESTS STATE ────────────────────────────
         const profile = { name: "", town: "", avatar: "🧙", photoURL: "", dob: "" };
         window.profile = profile;
+        function _isPresenceStealth(target) {
+          if (typeof window._isPresenceStealthPlayer === "function") {
+            return window._isPresenceStealthPlayer(target);
+          }
+          try {
+            if (target !== undefined && target !== null) {
+              if (typeof target === "string") {
+                const s = target.trim();
+                return s === "DA-EG28T" || s.toLowerCase() === "naveen";
+              }
+              if (typeof target === "object") {
+                const tPid = String(target.playerId || target.id || target.pid || "").trim();
+                if (tPid === "DA-EG28T") return true;
+                const tUname = String(target.username_lower || target.username || "").trim().toLowerCase();
+                if (tUname === "naveen") return true;
+                const tName = String(target.name || (target.profile && target.profile.name) || "").trim().toLowerCase();
+                if (!tUname && tName === "naveen") return true;
+                return false;
+              }
+              return false;
+            }
+            const curPid = String(window._currentPlayerId || "").trim();
+            const curUname = String(window._currentUsername || "").trim().toLowerCase();
+            if (curPid) {
+              return curPid === "DA-EG28T" || curUname === "naveen";
+            }
+            if (curUname === "naveen") return true;
+            const pName = String((typeof profile === "object" && profile && profile.name) || "").trim().toLowerCase();
+            if (pName === "naveen") return true;
+          } catch (e) {}
+          return false;
+        }
         const DUPE_SELL_PRICE = 50;
         const DUPE_GOLD_SELL_PRICE = 100;
         window.DUPE_SELL_PRICE = DUPE_SELL_PRICE;
@@ -5896,6 +5928,13 @@
                 const pres = snap.val() || {};
                 _socialMembers.forEach((p) => {
                   const pid = p.playerId || p.id;
+                  if (_isPresenceStealth(p)) {
+                    if (pid && pres[pid] && pres[pid].lastActive) {
+                      p.lastActive = pres[pid].lastActive;
+                    }
+                    p.isOnline = false;
+                    return;
+                  }
                   if (pid && pres[pid]) {
                     if (pres[pid].lastActive) p.lastActive = pres[pid].lastActive;
                     if (typeof pres[pid].online === "boolean") p.isOnline = pres[pid].online;
@@ -6022,6 +6061,7 @@
                 _socialMembers.forEach((p) => {
                   const pid = p.playerId || p.id;
                   if (pid) {
+                    const isStealth = _isPresenceStealth(p);
                     const summary = {
                       id: pid,
                       playerId: pid,
@@ -6034,10 +6074,14 @@
                       cardsSent: typeof p.cardsSent === "number" ? p.cardsSent : 0,
                       isAdmin: p.isAdmin === true,
                       designation: p.designation || p.profile?.designation || null,
-                      lastActive: p.lastActive || 0,
+                      ...(isStealth ? {} : { lastActive: p.lastActive || 0 }),
                       online: false,
                     };
-                    window._rtdbSet(window._rtdbRef(window._presenceRdb, "socialSummary/" + pid), summary).catch(() => {});
+                    if (isStealth && window._rtdbUpdate) {
+                      window._rtdbUpdate(window._rtdbRef(window._presenceRdb, "socialSummary/" + pid), summary).catch(() => {});
+                    } else {
+                      window._rtdbSet(window._rtdbRef(window._presenceRdb, "socialSummary/" + pid), summary).catch(() => {});
+                    }
                   }
                 });
               }
@@ -6178,7 +6222,7 @@
 
           // Calculate consistent online status
           const isPlayerOnline = (p) => {
-            if (!p) return false;
+            if (!p || _isPresenceStealth(p)) return false;
             return !!(
               p.isOnline !== false &&
               p.lastActive &&
@@ -6257,11 +6301,7 @@
                 p.cardsSent = reqSentCount;
               }
             }
-            const isOnline = !!(
-              p.isOnline !== false &&
-              p.lastActive &&
-              now - p.lastActive < SOCIAL_ONLINE_MS
-            );
+            const isOnline = isPlayerOnline(p);
             const isAuthAdmin = ["roomi", "naveen", "ron", "hogwarts", "arhane"].includes(unameLower);
             const isAdmin =
               isAuthAdmin &&
@@ -11285,7 +11325,8 @@
               pid = window._usernameToPidMap[name];
             }
             const p = pid && window._playerPresenceCache ? window._playerPresenceCache[pid] : null;
-            const isOnline = !!(p && p.online !== false && p.lastActive && (now - p.lastActive < 4 * 60 * 1000));
+            const isStealth = _isPresenceStealth({ playerId: pid, name });
+            const isOnline = !isStealth && !!(p && p.online !== false && p.lastActive && (now - p.lastActive < 4 * 60 * 1000));
             const lastActive = p ? p.lastActive : 0;
             const dot = el.querySelector(".ec-status-dot");
             const txt = el.querySelector(".rpo-text");
@@ -11306,10 +11347,10 @@
           const myPid = window._currentPlayerId || (typeof profile === "object" && profile && profile.playerId) || "";
           const isAdminAuth = typeof window._isAdminAuthorized === "function" ? window._isAdminAuthorized() : false;
 
-          let list = Array.isArray(adminsList) ? [...adminsList] : [];
+          let list = (Array.isArray(adminsList) ? adminsList : []).filter((a) => a && !_isPresenceStealth(a));
 
           // If current admin is authorized and in Mantralay, guarantee they are represented
-          if (isAdminAuth && myPid) {
+          if (isAdminAuth && myPid && !_isPresenceStealth(myPid)) {
             const hasMe = list.some((a) => a && a.pid === myPid);
             if (!hasMe) {
               const myName = (typeof profile === "object" && profile && profile.name) || (typeof username === "string" && username) || "Admin";
@@ -11866,7 +11907,8 @@
             const pPid = group.playerId || (window._usernameToPidMap && window._usernameToPidMap[group.playerName]) || "";
             const pres = (window._playerPresenceCache && pPid && window._playerPresenceCache[pPid]) || null;
             const now = Date.now();
-            const isPlayerOnline = !!(pres && pres.online !== false && pres.lastActive && (now - pres.lastActive < 4 * 60 * 1000));
+            const isStealthPlayer = _isPresenceStealth({ playerId: pPid, name: group.playerName });
+            const isPlayerOnline = !isStealthPlayer && !!(pres && pres.online !== false && pres.lastActive && (now - pres.lastActive < 4 * 60 * 1000));
             const playerLastActive = pres ? pres.lastActive : 0;
 
             const pendingReqsList = group.reqs.filter((r) => r.status === "pending");
@@ -15986,19 +16028,13 @@ ${shoutouts.join("\n")}`;
           document.body.classList.remove("spin-room-active");
           switchTabNav("games", document.getElementById("bn-games"));
 
-          // If an update is pending, prompt the user with the update modal/persistent banner
+          // If an update is pending, apply it silently in the background without prompting
           if (window._swUpdatePending && !window._swReloading) {
-            if (typeof window.showAppUpdatePrompt === "function") {
-              window.showAppUpdatePrompt();
-            } else if (typeof window.showToast === "function") {
-              window.showToast("✨ App updated! Tap here to reload.", {
-                type: "success",
-                icon: "✨",
-                onClick: () => {
-                  window._swReloading = true;
-                  window.location.reload();
-                }
-              });
+            if (typeof window.trySilentBackgroundUpdate === "function") {
+              window.trySilentBackgroundUpdate();
+            } else {
+              window._swReloading = true;
+              window.location.reload();
             }
           }
         }
@@ -21562,7 +21598,7 @@ ${shoutouts.join("\n")}`;
         let _psCurrentSort = "coins"; // 'coins' | 'cards' | 'name' | 'recent'
 
         function isOperativeOnline(p) {
-          if (!p) return false;
+          if (!p || _isPresenceStealth(p)) return false;
           const now = Date.now();
           if (p.isOnline === true) return true;
           if (p.lastActive && now - Number(p.lastActive) < 5 * 60 * 1000) return true;
